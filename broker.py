@@ -322,9 +322,9 @@ async def _select_favorite_eurusd(page) -> bool:
         drawer_open = await select_btn.count() > 0 and await select_btn.is_visible(timeout=400)
         if not drawer_open:
             for opener in (
-                "button:has-text('EUR / USD')",
-                "button:has-text('GBP / USD')",
-                "button:has-text('USD / JPY')",
+                "text=/^\s*GBP\s*\/\s*USD/i",
+                "text=/^\s*EUR\s*\/\s*USD/i",
+                "text=/^\s*[A-Z]{3}\s*\/\s*[A-Z]{3}/",
                 "button:has-text('OTC')",
                 "[class*='asset'][class*='select']",
                 "[class*='asset'][class*='current']",
@@ -631,8 +631,11 @@ class PlaywrightScraperFeed:
                     elif ASSET_ID and self._seen_ticks and ASSET_ID not in self._seen_ticks:
                         logger.warning("-> Ticks exist for other asset ids (see list above). Set ASSET_ID=auto, or the id matching your chart.")
                     elif not self._seen_ticks:
-                        logger.info("-> Site is connected but no EUR/USD ticks yet: open the EUR/USD chart.")
+                        logger.info("-> Site is connected but no EUR/USD ticks yet: checking Favorites for spot EUR/USD...")
                     self._waiting_logged_at = now
+                if self._frames_seen > 0 and not _market_closed(now) and now.timestamp() - getattr(self, "_last_asset_pick_at", 0.0) >= 35:
+                    self._last_asset_pick_at = now.timestamp()
+                    await _select_favorite_eurusd(self.page)
                 continue
 
             age = (now - self.last_update_at).total_seconds() if self.last_update_at else 1e9
