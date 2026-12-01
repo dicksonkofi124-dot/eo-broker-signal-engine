@@ -322,9 +322,9 @@ async def _select_favorite_eurusd(page) -> bool:
         drawer_open = await select_btn.count() > 0 and await select_btn.is_visible(timeout=400)
         if not drawer_open:
             for opener in (
-                "text=/^\s*GBP\s*\/\s*USD/i",
-                "text=/^\s*EUR\s*\/\s*USD/i",
-                "text=/^\s*[A-Z]{3}\s*\/\s*[A-Z]{3}/",
+                r"text=/^\s*GBP\s*\/\s*USD/i",
+                r"text=/^\s*EUR\s*\/\s*USD/i",
+                r"text=/^\s*[A-Z]{3}\s*\/\s*[A-Z]{3}/",
                 "button:has-text('OTC')",
                 "[class*='asset'][class*='select']",
                 "[class*='asset'][class*='current']",
@@ -470,10 +470,11 @@ class PlaywrightScraperFeed:
         )
         try:
             async with httpx.AsyncClient(timeout=12) as client:
-                await client.post(
-                    f"https://telegram.org{TELEGRAM_BOT_TOKEN}/sendMessage",
+                resp = await client.post(
+                    f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage",
                     json={"chat_id": TELEGRAM_CHAT_ID, "text": msg, "parse_mode": "HTML"},
                 )
+                resp.raise_for_status()
             logger.warning("Sent owner-only manual login alert to TELEGRAM_CHAT_ID.")
         except Exception as exc:
             logger.error("Failed to send owner login alert: %s", exc)
