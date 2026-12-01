@@ -181,25 +181,32 @@ def format_signal(direction: str, price: float, score: float, expiry: int,
     return "\n".join(lines)
 
 
+_TG_BLOCKED_AT: dict[str, float] = {}
+
+
 async def broadcast_telegram(
-    message: str, db_client: Client, subscribers: set[str] | None = None
+    message: str, db_client: Client, subscribers: set[str] | None = None, broadcast_all: bool = True
 ) -> None:
     if not TELEGRAM_BOT_TOKEN or TELEGRAM_BOT_TOKEN.startswith("YOUR_"):
         logger.warning("Telegram token not configured – skipping broadcast.")
         return
 
     targets: set[str] = set()
-    if TELEGRAM_CHAT_ID:
-        targets.add(TELEGRAM_CHAT_ID)
     if subscribers:
         targets.update(subscribers)
-
-    try:
-        response = await db(lambda: db_client.table("bot_users").select("chat_id").execute())
-        for user in response.data or []:
-            targets.add(str(user["chat_id"]))
-    except Exception as exc:
-        logger.error("Error fetching subscriber list: %s", _safe_err(exc))
+    if broadcast_all:
+        if TELEGRAM_CHAT_ID:
+            targets.add(TELEGRAM_CHAT_ID)
+        try:
+            response = await db(lambda: db_client.table("bot_users").select("chat_id").execute())
+            for user in response.data or []:
+                targets.add(str(user["chat_id"]))
+        except Exception as exc:
+            logger.error("Error fetching subscriber list: %s", _safe_err(exc))
+    elif not targets and TELEGRAM_CHAT_ID:
+        targets.add(TELEGRAM_CHAT_ID)
+    now_m = time.monotonic()
+    targets = {c for c in targets if now_m - _TG_BLOCKED_AT.get(c, -1e9) >= 3600}
 
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
     async with httpx.AsyncClient(timeout=12) as client:
@@ -209,6 +216,12 @@ async def broadcast_telegram(
                     url, json={"chat_id": chat_id, "text": message, "parse_mode": "HTML"}
                 )
                 resp.raise_for_status()
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code == 403:
+                    _TG_BLOCKED_AT[chat_id] = time.monotonic()
+                    logger.warning("Telegram chat %s has blocked or never started the bot (403); skipping it for 1 hour.", chat_id)
+                else:
+                    logger.error("Telegram send to %s failed: %s", chat_id, _safe_err(exc))
             except Exception as exc:
                 logger.error("Telegram send to %s failed: %s", chat_id, _safe_err(exc))
 
@@ -1350,7 +1363,7 @@ class EOLivePredictorBot:
                 self.trading_unlocked = True
                 await broadcast_telegram(
                     "🚀 <b>Scraping Engine Live</b>\nSignals will be calculated once live prices arrive.",
-                    self.db_client, self.subscribers,
+                    self.db_client, {TELEGRAM_CHAT_ID} if TELEGRAM_CHAT_ID else set(), broadcast_all=False,
                 )
                 logger.info("Trading unlocked – observation period complete.")
             await asyncio.sleep(0.5)
@@ -1392,7 +1405,7 @@ class EOLivePredictorBot:
             f'• 5m All Shadow: {ht_s}\n'
             f'• 15m Slope: <code>{t15}</code>'
         )
-        await broadcast_telegram(rep, self.db_client, {cid})
+        await broadcast_telegram(rep, self.db_client, {cid}, broadcast_all=False)
 
     async def telegram_listener_loop(self) -> None:
         offset = 0
@@ -1429,7 +1442,7 @@ class EOLivePredictorBot:
                                 await db(lambda: self.db_client.table("bot_users").upsert(
                                     {"chat_id": chat_id, "username": name}, on_conflict="chat_id").execute())
                                 await broadcast_telegram("✅ Subscribed to EO Broker signals. Send /stop to unsubscribe.",
-                                                         self.db_client, {chat_id})
+                                                         self.db_client, {chat_id}, broadcast_all=False)
                             except Exception as exc:
                                 logger.error("Error registering subscriber: %s", _safe_err(exc))
                         elif command in ("/stop", "/end"):
@@ -1442,12 +1455,12 @@ class EOLivePredictorBot:
                             await self._send_owner_stats(chat_id)
                         elif command == "/pause" and chat_id == TELEGRAM_CHAT_ID:
                             self._manual_paused = True
-                            await broadcast_telegram("⏸️ <b>Signals PAUSED</b> manually. Send /resume to re-enable.", self.db_client, {chat_id})
+                            await broadcast_telegram("⏸️ <b>Signals PAUSED</b> manually. Send /resume to re-enable.", self.db_client, {chat_id}, broadcast_all=False)
                         elif command == "/resume" and chat_id == TELEGRAM_CHAT_ID:
                             self._manual_paused = False
                             self._loss_pause_until = 0.0
                             self._vol_pause_until = 0.0
-                            await broadcast_telegram("▶️ <b>Signals RESUMED</b>.", self.db_client, {chat_id})
+                            await broadcast_telegram("▶️ <b>Signals RESUMED</b>.", self.db_client, {chat_id}, broadcast_all=False)
             except Exception as exc:
                 logger.warning("Telegram listener error: %s", _safe_err(exc))
                 await asyncio.sleep(5)
