@@ -327,21 +327,17 @@ def _market_closed(now: datetime) -> bool:
 
 
 async def _select_favorite_eurusd(page) -> bool:
-    """Open Assets (Favorites/Search) and select active spot EUR/USD only (skipping OTC)."""
+    """Open Assets (Favorites/Search) and select active spot EUR/USD only (React Native Web DIVs)."""
     if page is None or page.is_closed():
         return False
     try:
-        select_btn = page.locator("button:has-text('Select Asset')").first
+        select_btn = page.get_by_text("Select Asset", exact=False).first
         drawer_open = await select_btn.count() > 0 and await select_btn.is_visible(timeout=400)
         if not drawer_open:
             for opener in (
                 r"text=/^\s*GBP\s*\/\s*USD/i",
-                r"text=/^\s*EUR\s*\/\s*USD/i",
                 r"text=/^\s*[A-Z]{3}\s*\/\s*[A-Z]{3}/",
-                "button:has-text('OTC')",
-                "[class*='asset'][class*='select']",
-                "[class*='asset'][class*='current']",
-                "[class*='pair']",
+                r"text=/^\s*EUR\s*\/\s*USD/i",
             ):
                 loc = page.locator(opener).first
                 if await loc.count() > 0 and await loc.is_visible(timeout=300):
@@ -349,17 +345,9 @@ async def _select_favorite_eurusd(page) -> bool:
                     await asyncio.sleep(1.0)
                     break
 
-        star_tab = page.locator("button:has(svg), [role='tab']").filter(has_text=re.compile(r"^\s*$")).first
-        if await star_tab.count() > 0 and await star_tab.is_visible(timeout=250):
-            try:
-                await star_tab.click()
-                await asyncio.sleep(0.5)
-            except Exception:
-                pass
-
         async def _pick_spot_row() -> bool:
-            rows = page.locator("div, li, tr").filter(has_text=re.compile(r"EUR\s*/\s*USD", re.I))
-            cnt = min(await rows.count(), 25)
+            rows = page.locator("div").filter(has_text=re.compile(r"EUR\s*/\s*USD", re.I))
+            cnt = min(await rows.count(), 35)
             for idx in range(cnt):
                 row = rows.nth(idx)
                 if not await row.is_visible(timeout=150):
@@ -374,7 +362,7 @@ async def _select_favorite_eurusd(page) -> bool:
                     continue
                 await row.click()
                 await asyncio.sleep(0.5)
-                btn = page.locator("button:has-text('Select Asset')").first
+                btn = page.get_by_text("Select Asset", exact=False).first
                 if await btn.count() > 0 and await btn.is_visible(timeout=400):
                     await btn.click()
                     await asyncio.sleep(1.0)
@@ -385,7 +373,7 @@ async def _select_favorite_eurusd(page) -> bool:
         if await _pick_spot_row():
             return True
 
-        search_inp = page.locator("input[placeholder*='Search' i], input[type='search']").first
+        search_inp = page.locator("input[placeholder*='Search' i], input[type='search'], input").first
         if await search_inp.count() > 0 and await search_inp.is_visible(timeout=300):
             await search_inp.fill("EUR / USD")
             await asyncio.sleep(0.8)
