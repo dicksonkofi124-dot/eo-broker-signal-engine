@@ -1059,7 +1059,7 @@ class EOLivePredictorBot:
         if ENSEMBLE_ENABLED:
             from ensemble_models import DualModelEnsemble
 
-            self.ensemble = DualModelEnsemble()
+            self.ensemble = DualModelEnsemble(horizon_seconds=TRADE_EXPIRATION_SECONDS)
         self.ensemble_sample_count = 0
         self._ens_pending: deque = deque()
         self.ens_shadow: deque[bool] = deque(maxlen=60)   # signal-grade ensemble predictions, >= 30 s apart

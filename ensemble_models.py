@@ -1,7 +1,7 @@
 from __future__ import annotations
 import logging, time
 from threading import Lock
-from training_data import chronological_samples
+from training_data import chronological_samples, purged_train_indices, purged_cv_splits
 from dataclasses import dataclass
 from typing import Optional
 
@@ -32,7 +32,6 @@ RETRAIN_EVERY_SECONDS = 20 * 60
 MIN_AGREEMENT_EDGE = 0.015
 ENSEMBLE_WEIGHT_LGB = 0.60
 ENSEMBLE_WEIGHT_NN = 0.40
-TS_CV_GAP = 65
 
 @dataclass
 class EnsemblePrediction:
@@ -55,7 +54,10 @@ class ModelSnapshot:
     summary: str
 
 class DualModelEnsemble:
-    def __init__(self) -> None:
+    def __init__(self, horizon_seconds: int = 300) -> None:
+        if horizon_seconds <= 0:
+            raise ValueError("Invalid horizon")
+        self.horizon_seconds = horizon_seconds
         self._snapshot = None
         self._training_lock = Lock()
 
@@ -92,17 +94,18 @@ class DualModelEnsemble:
         _ensure_deps()
         X = np.array([s["features"] for s in samples], dtype=np.float64)
         y = np.array([int(s["label"]) for s in samples], dtype=np.int32)
-        mask = np.all(np.isfinite(X), axis=1)
-        X, y = X[mask], y[mask]
+        if not np.all(np.isfinite(X)):
+            raise ValueError("Non-finite training input")
         if len(y) < MIN_SAMPLES_TO_TRAIN:
             raise ValueError("Not enough clean samples")
         sw = np.linspace(0.5, 1.5, len(y))
         summary = "n/a"
 
         split = int(len(y) * 0.80)
-        vs = split + TS_CV_GAP
-        if vs + 30 < len(y):
-            X_tr, y_tr, w_tr = X[:split], y[:split], sw[:split]
+        train = purged_train_indices(samples, split, self.horizon_seconds)
+        vs = split
+        if len(train) >= 30 and len(y) - vs >= 30 and len(set(y[train])) == 2:
+            X_tr, y_tr, w_tr = X[train], y[train], sw[train]
             X_va, y_va = X[vs:], y[vs:]
             scaler = _scaler().fit(X_tr)
             Xs_tr, Xs_va = scaler.transform(X_tr), scaler.transform(X_va)
@@ -114,9 +117,9 @@ class DualModelEnsemble:
             nn_v = _mlp(hidden_layer_sizes=(32, 16), activation="relu", solver="adam", alpha=0.05, batch_size=64, learning_rate_init=0.001, max_iter=150, shuffle=False, random_state=42).fit(Xs_tr, y_tr)
             ens_p = ENSEMBLE_WEIGHT_LGB * lgb_v.predict_proba(X_va)[:, -1] + ENSEMBLE_WEIGHT_NN * nn_v.predict_proba(Xs_va)[:, -1]
             ens_acc, ens_ll = float(np.mean((ens_p >= 0.5) == y_va)), float(_logloss(y_va, np.clip(ens_p, 1e-5, 1 - 1e-5), labels=[0, 1]))
-            summary = f"OOS(n={len(y_va)}, gap={TS_CV_GAP}): Ens={100*ens_acc:.1f}%/ll={ens_ll:.4f} vs LogReg={100*lr_acc:.1f}%/ll={lr_ll:.4f} Maj={100*maj:.1f}%"
+            summary = f"OOS(n={len(y_va)}, purge={self.horizon_seconds + 10}s): Ens={100*ens_acc:.1f}%/ll={ens_ll:.4f} vs LogReg={100*lr_acc:.1f}%/ll={lr_ll:.4f} Maj={100*maj:.1f}%"
 
-        tscv = _tscv(n_splits=3, gap=TS_CV_GAP)
+        tscv = list(purged_cv_splits(samples, self.horizon_seconds))
         base_lgb = _lgb.LGBMClassifier(n_estimators=100, max_depth=4, num_leaves=15, learning_rate=0.04, subsample=0.8, colsample_bytree=0.8, reg_alpha=0.5, reg_lambda=2.0, min_child_samples=50, random_state=42, verbosity=-1, n_jobs=1)
         lgb_model = _cal(base_lgb, method="sigmoid", cv=tscv).fit(X, y, sample_weight=sw)
         base_nn = _mlp(hidden_layer_sizes=(32, 16), activation="relu", solver="adam", alpha=0.05, batch_size=64, learning_rate_init=0.001, max_iter=150, shuffle=False, random_state=42)
