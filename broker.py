@@ -22,6 +22,8 @@ from collections import deque
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Optional
+from training_data import chronological_samples
+from ensemble_models import MIN_SAMPLES_TO_TRAIN
 
 import httpx
 from dotenv import load_dotenv
@@ -1089,14 +1091,14 @@ class EOLivePredictorBot:
         `.limit(8000)` silently returned 1000 rows of ALL horizons (about 200 of them 30 s ones,
         which is why the warm-up counter never reached 400). We page through instead.
         """
-        min_move = HORIZONS[0][3]
+        min_move = next(h[3] for h in HORIZONS if h[1] == TRADE_EXPIRATION_SECONDS)
         samples: list[dict] = []
         try:
             for p in range(pages):
                 lo = p * 1000
                 resp = (
                     self.db_client.table("learning_samples")
-                    .select("features, label, entry_price, exit_price")
+                    .select("id, created_at, features, label, entry_price, exit_price")
                     .eq("horizon_seconds", TRADE_EXPIRATION_SECONDS)
                     .order("id", desc=True)
                     .range(lo, lo + 999)
@@ -1116,13 +1118,13 @@ class EOLivePredictorBot:
                             continue
                     except Exception:
                         continue
-                    samples.append({"features": [float(x) for x in feats], "label": int(label)})
+                    samples.append({"id": r.get("id"), "created_at": r.get("created_at"), "features": feats, "label": label})
                 if len(rows) < 1000:
                     break
-            return samples
+            return chronological_samples(samples)
         except Exception as exc:
             logger.error("Failed to load samples for ensemble: %s", _safe_err(exc))
-            return samples
+            return []
 
     async def maybe_retrain_ensemble(self) -> None:
         """Retrain LightGBM + Neural Net when due. Network and training both run off the event loop."""
@@ -1134,10 +1136,10 @@ class EOLivePredictorBot:
         self._ens_checked_at = now
         samples = await db(lambda: self.load_samples_for_ensemble())
         self.ensemble_sample_count = len(samples)
-        if len(samples) < 400:
+        if len(samples) < MIN_SAMPLES_TO_TRAIN:
             logger.info(
-                "Local AI ensemble warming up: %s/400 labeled 30s samples available.",
-                len(samples),
+                "Local AI ensemble warming up: %s/%s labeled samples available.",
+                len(samples), MIN_SAMPLES_TO_TRAIN,
             )
             return
         trained = await asyncio.to_thread(self.ensemble.maybe_retrain, samples)
