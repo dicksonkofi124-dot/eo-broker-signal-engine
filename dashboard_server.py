@@ -35,7 +35,7 @@ AUTH_MODE=os.environ.get("EO_DASHBOARD_AUTH","")
 if AUTH_MODE not in ("","required"): raise ValueError("Invalid authentication mode")
 AUTH=Auth(Path(os.environ["CREDENTIALS_DIRECTORY"])/"dashboard-password") if AUTH_MODE=="required" else None
 COOKIE="__Host-eo-session"
-LOGIN_HEADERS={"Cache-Control":"no-store","Content-Security-Policy":"default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer"}
+LOGIN_HEADERS={"Cache-Control":"no-store","Content-Security-Policy":"default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'","X-Content-Type-Options":"nosniff","Referrer-Policy":"same-origin"}
 def authorized(request):
     return AUTH is None or AUTH.valid(request.cookies.get(COOKIE))
 def login_page(error=False):
