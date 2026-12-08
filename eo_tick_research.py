@@ -54,31 +54,48 @@ def load_ticks(folder):
     return a, dict(counts)
 
 
+def features_at(t, p, now):
+    """As-of features in a single clean, strictly ordered tick segment.
+
+    The caller is responsible for validating timestamps, source and continuity.
+    Return None for insufficient or stale history. No outcome prices are used.
+    """
+    ix = np.searchsorted(t, now, side="right") - 1
+    if ix < 0 or now - t[ix] > 5:
+        return None
+    hist = np.arange(now - 900, now + 1, 5)
+    jj = np.searchsorted(t, hist, side="right") - 1
+    if jj.min() < 0 or np.max(hist - t[jj]) > 20:
+        return None
+    q = np.log(p[jj]); rr = np.diff(q); features = []
+    for n in (12, 60, 180):
+        w = q[-n-1:]; r = rr[-n:]; sd = max(np.std(r), 1e-10)
+        features += [float((w[-1]-w[0])/(sd*np.sqrt(n))), float(np.std(r)*1e4),
+                     float((w[-1]-np.mean(w))/max(np.std(w),1e-10)),
+                     float(np.mean(r>0)-np.mean(r<0)),
+                     float(np.corrcoef(r[:-1],r[1:])[0,1]) if np.std(r[:-1])>0 and np.std(r[1:])>0 else 0.]
+    hour = (now % 86400) / 86400
+    features += [np.sin(2*np.pi*hour), np.cos(2*np.pi*hour),
+                 np.log1p(ix-np.searchsorted(t,now-60))]
+    if not np.isfinite(features).all():
+        return None
+    return float(p[ix]), features
+
+
 def replay(a, horizons=(300,900)):
     result=[]
     for _, g in a.groupby('segment',sort=True):
         t=g.t.to_numpy(); p=g.p.to_numpy()
         if t[-1]-t[0]<1200: continue
-        # decision grid, using only latest tick at/before decision time
         grid=np.arange(np.ceil((t[0]+900)/60)*60,t[-1],60)
-        i=np.searchsorted(t,grid,side='right')-1
-        valid=(grid-t[i]<=5)
-        for k in np.flatnonzero(valid):
-            now=grid[k]; ix=i[k]; price=p[ix]; features=[]
-            # Five-second as-of sampling, no future values, all within segment.
-            hist=np.arange(now-900,now+1,5)
-            jj=np.searchsorted(t,hist,side='right')-1
-            if jj.min()<0 or np.max(hist-t[jj])>20: continue
-            q=np.log(p[jj]); rr=np.diff(q)
-            for n in (12,60,180):
-                w=q[-n-1:]; r=rr[-n:]; sd=max(np.std(r),1e-10)
-                features += [float((w[-1]-w[0])/(sd*np.sqrt(n))),float(np.std(r)*1e4),float((w[-1]-np.mean(w))/max(np.std(w),1e-10)),float(np.mean(r>0)-np.mean(r<0)),float(np.corrcoef(r[:-1],r[1:])[0,1]) if np.std(r[:-1])>0 and np.std(r[1:])>0 else 0.]
-            hour=(now%86400)/86400
-            features += [np.sin(2*np.pi*hour),np.cos(2*np.pi*hour),np.log1p(ix-np.searchsorted(t,now-60))]
+        for now in grid:
+            snapshot=features_at(t,p,now)
+            if snapshot is None: continue
+            price,features=snapshot
             for h in horizons:
                 j=np.searchsorted(t,now+h,side='left')
                 if j>=len(t) or t[j]-(now+h)>10: continue
-                # exploratory chart precision convention, not verified broker settlement
+                # Historical research convention, not production settlement.
                 entry=int(np.floor(price*1e5+.5)); exit_=int(np.floor(p[j]*1e5+.5))
                 result.append((now,t[j],h, int(exit_>entry) if entry!=exit_ else -1, *features))
     return pd.DataFrame(result,columns=['t','end','h','y']+[f'f{i}' for i in range(18)])
