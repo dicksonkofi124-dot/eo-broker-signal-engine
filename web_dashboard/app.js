@@ -48,8 +48,11 @@ function drawMarket(){
 
 function applyTheme(light){
  document.documentElement.classList.toggle("light",light);
- el("theme").setAttribute("aria-pressed",String(light));
- el("theme").textContent=light?"Dark theme":"Light theme";
+ const action=light?"Switch to dark theme":"Switch to light theme";
+ el("theme").setAttribute("aria-label",action);
+ el("theme").title=action;
+ el("theme").querySelector(".theme-icon").textContent=light?"☾":"☀";
+ el("theme-label").textContent=light?"Dark mode":"Light mode";
  try{localStorage.setItem("eo-theme",light?"light":"dark")}catch{}
 }
 try{applyTheme(localStorage.getItem("eo-theme")==="light")}catch{applyTheme(false)}
