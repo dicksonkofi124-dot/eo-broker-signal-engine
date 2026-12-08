@@ -1,5 +1,6 @@
 """Local-only forward shadow receiver. Never publishes signals or places orders."""
 import argparse
+from collections import Counter
 import json
 import math
 import os
@@ -31,6 +32,7 @@ class Receiver:
         self.samples=[]
         self.last_tick=None
         self.last_sample=None
+        self.health=Counter()
         db.executescript("""
         CREATE TABLE IF NOT EXISTS shadow_forecasts(
             epoch TEXT, asset INTEGER, decision REAL, horizon INTEGER,
@@ -47,7 +49,17 @@ class Receiver:
             SELECT DISTINCT epoch,asset,decision,horizon,?,NULL,NULL,NULL,'restart'
             FROM shadow_forecasts""",(clock(),))
 
+    def health_report(self):
+        ticks=self.buffer.ticks if self.buffer is not None else ()
+        return dict(self.health, asset_id=self.asset, sequence=self.sequence,
+                    sender_dropped=self.dropped, buffer_ticks=len(ticks),
+                    coverage_seconds=round(ticks[-1][0]-ticks[0][0],2) if len(ticks)>1 else 0,
+                    last_event_age_seconds=round(self.clock()-self.last,2) if self.last is not None else None,
+                    pending_windows=len(self.pending))
+
     def invalidate(self, reason):
+        if self.buffer is not None or self.pending:
+            self.health[reason]+=1
         with self.db:
             for (decision,horizon),entry in self.pending.items():
                 self.db.execute("INSERT INTO shadow_outcomes VALUES(?,?,?,?,?,?,?,?,?)",
@@ -60,6 +72,7 @@ class Receiver:
         self.last_decision=None
 
     def ingest(self, raw):
+        self.health['received']+=1
         try:
             e=json.loads(raw)
             if e["version"]!=1 or e["source"]!="ws" or e["kind"] not in ("tick","sample"):
@@ -80,6 +93,7 @@ class Receiver:
         except (ValueError,KeyError,TypeError,OverflowError):
             self.invalidate("invalid_event")
             self.sequence=None
+            self.health['rejected']+=1
             return False
         if self.epoch is not None and (epoch!=self.epoch or asset!=self.asset or
             self.sequence is None or seq!=self.sequence+1 or drop!=self.dropped or
@@ -102,6 +116,7 @@ class Receiver:
             if (not accepted and self.buffer.last_price is None) or (before and abs(math.log(p/before))>.001):
                 self.invalidate("tick_discontinuity")
                 return False
+            self.health['ticks_accepted' if accepted else 'ticks_duplicate']+=1
             return True
         if self.samples and t<=self.samples[-1][0]:
             self.invalidate("sample_order")
@@ -109,6 +124,7 @@ class Receiver:
         if self.last_sample is not None and t-self.last_sample>3.5:
             self.invalidate("sample_gap")
             return False
+        self.health['samples_accepted']+=1
         self.last_sample=t
         self.samples.append((float(t),float(p)))
         self.samples=[s for s in self.samples if s[0]>=t-320]
@@ -124,6 +140,7 @@ class Receiver:
                      outcome["exit_price"] if outcome else None,
                      outcome["label"] if outcome else None,
                      "resolved" if outcome else "missing_sample"))
+            self.health['resolved' if outcome else 'missing_outcome']+=1
             del self.pending[(decision,horizon)]
         return True
 
@@ -150,6 +167,7 @@ class Receiver:
             records.append((self.epoch,self.asset,decision,h,m["artifact_id"],p,entry,now))
         with self.db:
             self.db.executemany("INSERT INTO shadow_forecasts VALUES(?,?,?,?,?,?,?,?)",records)
+        self.health['forecasts']+=len(records)
         for r in records:
             self.pending[(decision,r[3])]=entry
 
@@ -177,7 +195,11 @@ def main():
         sock.settimeout(.2)
         receiver=Receiver(db,models,a.asset_id)
         print("Shadow receiver ready; no signal publishing",flush=True)
+        next_report=time.monotonic()+30
         while True:
+            if time.monotonic()>=next_report:
+                print("Shadow health: "+json.dumps(receiver.health_report(),sort_keys=True),flush=True)
+                next_report=time.monotonic()+30
             receiver.decide()
             try: data=sock.recv(4096)
             except socket.timeout:
