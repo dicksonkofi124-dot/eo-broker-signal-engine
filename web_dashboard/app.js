@@ -48,15 +48,11 @@ function drawMarket(){
 
 function applyTheme(light){
  document.documentElement.classList.toggle("light",light);
- const action=light?"Switch to dark theme":"Switch to light theme";
- el("theme").setAttribute("aria-label",action);
- el("theme").title=action;
- el("theme").querySelector(".theme-icon").textContent=light?"☾":"☀";
- el("theme-label").textContent=light?"Dark mode":"Light mode";
+ el("theme").checked=!light;
  try{localStorage.setItem("eo-theme",light?"light":"dark")}catch{}
 }
 try{applyTheme(localStorage.getItem("eo-theme")==="light")}catch{applyTheme(false)}
-el("theme").onclick=()=>applyTheme(!document.documentElement.classList.contains("light"));
+el("theme").addEventListener("change",event=>applyTheme(!event.target.checked));
 function downloadText(name,body,type){
  const url=URL.createObjectURL(new Blob([body],{type}));
  const a=node("a");a.href=url;a.download=name;document.body.append(a);a.click();a.remove();

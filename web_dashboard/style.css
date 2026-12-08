@@ -14,3 +14,13 @@ aside{height:100vh;min-height:0;overflow:hidden;padding-bottom:16px}aside .brand
 
 /* Header theme action shares the connection status row. */
 .header-actions{display:flex;align-items:center;justify-content:flex-end;gap:12px;flex-wrap:wrap}.header-actions #theme.theme-action{border:1px solid var(--line);border-radius:30px;padding:8px 13px;justify-content:center;color:var(--muted);min-height:40px}.header-actions .theme-icon{font-size:18px;width:19px}.header-actions #theme.theme-action:hover{color:var(--accent);border-color:var(--accent)}@media(max-width:680px){.header-actions{justify-content:flex-start;gap:8px}aside .sidebar-bottom{display:none}}
+
+/* Native checkbox switch, sun = light, moon = dark. */
+.header-actions .theme-switch{display:inline-flex;align-items:center;gap:8px;position:relative;cursor:pointer;color:var(--muted);font-size:17px;line-height:1}
+.theme-switch input{position:absolute;width:44px;height:24px;left:50%;top:50%;transform:translate(-50%,-50%);margin:0;opacity:0;cursor:pointer}
+.theme-track{display:block;width:44px;height:24px;border-radius:99px;background:#a5b4c8;border:1px solid var(--line);position:relative;pointer-events:none;transition:background .18s}
+.theme-track::after{content:"";position:absolute;width:18px;height:18px;left:2px;top:2px;border-radius:50%;background:white;box-shadow:0 1px 3px #0003;transition:transform .18s}
+.theme-switch input:checked+.theme-track{background:#167c98}
+.theme-switch input:checked+.theme-track::after{transform:translateX(20px)}
+.theme-switch input:focus-visible+.theme-track{outline:2px solid var(--accent);outline-offset:3px}
+@media(prefers-reduced-motion:reduce){.theme-track,.theme-track::after{transition:none}}
