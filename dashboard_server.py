@@ -4,6 +4,7 @@ import json
 import os
 import sqlite3
 from dashboard_journal import recent
+from dashboard_health import snapshot
 from pathlib import Path
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
@@ -56,6 +57,11 @@ async def stream(ws: WebSocket):
             except (OSError,sqlite3.Error,ValueError):
                 previous_rows=None
                 await asyncio.wait_for(ws.send_json({"type":"journal_unavailable"}),5)
+            try:
+                health=await asyncio.to_thread(snapshot)
+                await asyncio.wait_for(ws.send_json({"type":"health","data":health}),5)
+            except (OSError,ValueError,KeyError):
+                await asyncio.wait_for(ws.send_json({"type":"health_unavailable"}),5)
             await asyncio.sleep(5)
     except (WebSocketDisconnect,RuntimeError,TimeoutError):
         return
