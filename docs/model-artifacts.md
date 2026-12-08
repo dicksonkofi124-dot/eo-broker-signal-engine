@@ -1,0 +1,5 @@
+# Offline model artifacts and paired evaluation
+
+The version-1 JSON artifact stores an ordered feature schema, standardization means/scales, binary logistic coefficients and intercept. Its content digest includes fitted weights and manifest. Loading requires an expected digest from a trusted source. Hashes verify content identity, not authenticity. Do not deserialize arbitrary pickle/joblib. No live integration.
+
+Paired evaluation compares forecasts on identical resolved binary windows after both training cutoffs. It rejects overlap, wrong model attribution, invalid probabilities and resolution outside horizon plus 10 seconds. Reports accuracy, Brier score and log loss versus neutral. Forecast records and outcome provenance are supplied by the caller, not authenticated or recomputed here. Ties/voids require separate reporting; no independent verification, dependence-aware confidence intervals or promotion authorization. Actual sklearn export parity, research script integration, artifact provenance, shadow inference and live deployment remain outstanding.
