@@ -1,0 +1,5 @@
+# Paired uncertainty (research only)
+
+Resample observed UTC calendar blocks with replacement, keeping champion/challenger outcomes paired and all rows within a block together. Report percentile 95% intervals for differences in log loss, Brier score and accuracy, weighting by sampled observation counts. Default one-day blocks, configurable 1–7 days; deterministic seed 42 and 5000 replicates. Require at least 20 occupied blocks before returning intervals. This is an engineering minimum, not a statistical guarantee. Six historical evaluation days cannot pass it.
+
+Assumptions: approximate independence between blocks, representative observed days, no selection on the evaluation set. Cross-block dependence, missing calendar blocks, multiple comparisons and asset/settlement provenance are not resolved. Longer block sensitivity and pre-registration are required before independent evaluation. Ties excluded by the paired evaluator. No p-value or deployment authorization. No production code changed.
