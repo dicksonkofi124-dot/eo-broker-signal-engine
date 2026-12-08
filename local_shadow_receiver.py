@@ -29,6 +29,8 @@ class Receiver:
         self.pending={}
         self.last_decision=None
         self.samples=[]
+        self.last_tick=None
+        self.last_sample=None
         db.executescript("""
         CREATE TABLE IF NOT EXISTS shadow_forecasts(
             epoch TEXT, asset INTEGER, decision REAL, horizon INTEGER,
@@ -53,6 +55,8 @@ class Receiver:
         self.pending.clear()
         self.samples=[]
         self.buffer=None
+        self.last_tick=None
+        self.last_sample=None
         self.last_decision=None
 
     def ingest(self, raw):
@@ -85,6 +89,10 @@ class Receiver:
         if self.buffer is None:
             self.buffer=FeatureBuffer(str(asset))
         if e["kind"]=="tick":
+            if self.last_tick is not None and t-self.last_tick>20:
+                self.invalidate("tick_gap")
+                self.buffer=FeatureBuffer(str(asset))
+            self.last_tick=t
             before=self.buffer.last_price
             try:
                 accepted=self.buffer.ingest(str(asset),float(t),float(p))
@@ -98,6 +106,10 @@ class Receiver:
         if self.samples and t<=self.samples[-1][0]:
             self.invalidate("sample_order")
             return False
+        if self.last_sample is not None and t-self.last_sample>3.5:
+            self.invalidate("sample_gap")
+            return False
+        self.last_sample=t
         self.samples.append((float(t),float(p)))
         self.samples=[s for s in self.samples if s[0]>=t-320]
         # Wait until the complete +/-3 second sample window has passed.
@@ -123,6 +135,8 @@ class Receiver:
         if self.last_decision==decision:
             return
         self.last_decision=decision
+        if self.last_tick is None or now-self.last_tick>5:
+            return
         snapshot=self.buffer.snapshot(float(decision))
         if snapshot is None: return
         entry,features=snapshot
@@ -156,8 +170,10 @@ def main():
     models=[load(f,expected_id=i) for f,i in (x.rsplit("=",1) for x in a.artifact)]
     db=sqlite3.connect(a.database)
     sock=socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM)
+    bound=False
     try:
         sock.bind(str(path))
+        bound=True
         sock.settimeout(.2)
         receiver=Receiver(db,models,a.asset_id)
         print("Shadow receiver ready; no signal publishing",flush=True)
@@ -174,6 +190,6 @@ def main():
     finally:
         sock.close()
         db.close()
-        if path.is_socket(): path.unlink()
+        if bound and path.is_socket(): path.unlink()
 
 if __name__=="__main__": main()
