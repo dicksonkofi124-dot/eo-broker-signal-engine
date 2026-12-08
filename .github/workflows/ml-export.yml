@@ -1,0 +1,19 @@
+name: ML export integration
+on:
+  push:
+    branches: ['develop/v3']
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  parity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install numpy==2.2.6 pandas==2.2.3 scikit-learn==1.6.1
+      - run: python -m unittest discover -s tests -p test_sklearn_export.py -v
