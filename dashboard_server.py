@@ -2,6 +2,8 @@
 import asyncio
 import json
 import os
+import sqlite3
+from dashboard_journal import recent
 from pathlib import Path
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
@@ -31,6 +33,7 @@ async def stream(ws: WebSocket):
         return
     await ws.accept()
     last=None
+    previous_rows=None
     try:
         while True:
             try:
@@ -45,6 +48,14 @@ async def stream(ws: WebSocket):
                     await asyncio.wait_for(ws.send_json({"type":"heartbeat"}),5)
             except (OSError,ValueError,KeyError):
                 await asyncio.wait_for(ws.send_json({"type":"unavailable"}),5)
+            try:
+                rows=await asyncio.to_thread(recent,ROOT/"shadow.sqlite3")
+                if rows!=previous_rows:
+                    await asyncio.wait_for(ws.send_json({"type":"journal","data":rows}),5)
+                    previous_rows=rows
+            except (OSError,sqlite3.Error,ValueError):
+                previous_rows=None
+                await asyncio.wait_for(ws.send_json({"type":"journal_unavailable"}),5)
             await asyncio.sleep(5)
     except (WebSocketDisconnect,RuntimeError,TimeoutError):
         return
