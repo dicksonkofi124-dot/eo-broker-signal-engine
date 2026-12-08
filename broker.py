@@ -34,6 +34,9 @@ if TYPE_CHECKING:
 
 load_dotenv()
 
+from local_shadow_export import Exporter
+_shadow_export = Exporter(os.getenv("EO_SHADOW_SOCKET", ""))
+
 SUPABASE_URL = os.getenv("SUPABASE_URL", "")
 SUPABASE_KEY = os.getenv("SUPABASE_KEY", "")
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
@@ -550,7 +553,7 @@ class PlaywrightScraperFeed:
             if aid != target:
                 return
             for tick in ticks:
-                self._accept_price(tick)
+                self._accept_price(tick, asset_id=aid)
         except Exception as exc:
             logger.debug("ws frame ignored: %s", exc)
 
@@ -580,7 +583,7 @@ class PlaywrightScraperFeed:
                 logger.debug("Extraction tick error (non-fatal): %s", exc)
             await asyncio.sleep(0.25)
 
-    def _accept_price(self, val: float) -> None:
+    def _accept_price(self, val: float, asset_id=None) -> None:
         if PRICE_MAX > 0 and not (PRICE_MIN <= val <= PRICE_MAX):
             return  # wrong element (balance, payout, %, ...) – ignore
         prev = self.latest_price
@@ -600,6 +603,8 @@ class PlaywrightScraperFeed:
         self._reload_count = 0
         self._restart_count = 0
         _archive_tick(self.last_update_at, val)
+        self._shadow_asset_id = asset_id
+        _shadow_export.emit("tick", self.last_update_at.timestamp(), val, asset_id, self.last_update_at.timestamp())
 
     async def _sampler_loop(self) -> None:
         while self.is_running:
@@ -613,6 +618,7 @@ class PlaywrightScraperFeed:
             self._last_sample_ts = ts
             self.price_buffer.append(self.latest_price)
             self.history.append((ts, self.latest_price))
+            _shadow_export.emit("sample", ts, self.latest_price, getattr(self, "_shadow_asset_id", None), self.last_update_at.timestamp())
 
     async def _health_monitor(self) -> None:
         while self.is_running:
