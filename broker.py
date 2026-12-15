@@ -125,7 +125,8 @@ SIGNAL_COOLDOWN_SECONDS = 55
 BROWSER_HEALTH_CHECK_INTERVAL = 30
 PRICE_STALE_SECONDS = 20
 MAX_RELOADS_BEFORE_RELAUNCH = 2
-MAX_BROWSER_RESTARTS = 10000
+MAX_BROWSER_RESTARTS = 3
+BROWSER_ENTRY_GRACE_SECONDS = 120
 MAX_PRICE_JUMP = 0.05  # reject >5% tick-to-tick jumps as mis-scrapes
 JUMP_ACCEPT_AFTER = 8  # ...unless it persists (asset switched)
 
@@ -327,60 +328,76 @@ def _market_closed(now: datetime) -> bool:
 
 
 async def _select_favorite_eurusd(page) -> bool:
-    """Open Assets (Favorites/Search) and select active spot EUR/USD only (React Native Web DIVs)."""
+    """Select spot EUR/USD using observed asset controls; fail closed on ambiguity."""
+    from urllib.parse import urlsplit
+
     if page is None or page.is_closed():
         return False
+    # Only known trading-room routes. No login, deposit or order interaction.
+    opener_id = "at_trade_room_asset_selector_button_asset_press"
+    popup_id = "at_assets_selection_popup"
+    row_id = "at_asset_cell_button_press"
+    confirm_id = "at_assets_list_component_button_confirm"
+    # Observed U+200E before payout; private-use glyphs at edges only.
+    spot = re.compile(r"^[\s\ue000-\uf8ff]*EUR\s*/\s*USD[\s\ue000-\uf8ff]*$", re.I)
+    row_pattern = re.compile(r"^[\s\ue000-\uf8ff]*EUR\s*/\s*USD[\s\u200e]*[0-9]{1,3}\s*%[\s\ue000-\uf8ff]*$", re.I)
+
+    def path_is(*paths):
+        u = urlsplit(page.url)
+        return u.scheme == "https" and u.netloc == "app.expertoption.com" and u.path in paths
+
+    def fail(reason):
+        logger.warning("Spot EUR/USD selection not verified: %s", reason)
+        return False
+
     try:
-        select_btn = page.get_by_text("Select Asset", exact=False).first
-        drawer_open = await select_btn.count() > 0 and await select_btn.is_visible(timeout=400)
-        if not drawer_open:
-            for opener in (
-                r"text=/^\s*GBP\s*\/\s*USD/i",
-                r"text=/^\s*[A-Z]{3}\s*\/\s*[A-Z]{3}/",
-                r"text=/^\s*EUR\s*\/\s*USD/i",
-            ):
-                loc = page.locator(opener).first
-                if await loc.count() > 0 and await loc.is_visible(timeout=300):
-                    await loc.click()
-                    await asyncio.sleep(1.0)
-                    break
-
-        async def _pick_spot_row() -> bool:
-            rows = page.locator("div").filter(has_text=re.compile(r"EUR\s*/\s*USD", re.I))
-            cnt = min(await rows.count(), 35)
-            for idx in range(cnt):
-                row = rows.nth(idx)
-                if not await row.is_visible(timeout=150):
-                    continue
-                txt = " ".join((await row.inner_text()).split())
-                if len(txt) > 60 or not re.search(r"EUR\s*/\s*USD", txt, re.I):
-                    continue
-                if "OTC" in txt.upper():
-                    continue
-                m_pay = re.search(r"(\d{2,3})\s*%", txt)
-                if not m_pay:
-                    continue
-                await row.click()
-                await asyncio.sleep(0.5)
-                btn = page.get_by_text("Select Asset", exact=False).first
-                if await btn.count() > 0 and await btn.is_visible(timeout=400):
-                    await btn.click()
-                    await asyncio.sleep(1.0)
-                logger.info("Selected spot EUR/USD (%s%%) from Assets drawer automatically.", m_pay.group(1))
-                return True
-            return False
-
-        if await _pick_spot_row():
-            return True
-
-        search_inp = page.locator("input[placeholder*='Search' i], input[type='search'], input").first
-        if await search_inp.count() > 0 and await search_inp.is_visible(timeout=300):
-            await search_inp.fill("EUR / USD")
-            await asyncio.sleep(0.8)
-            return await _pick_spot_row()
+        if not path_is("/", "/assets-list"):
+            return fail("unexpected page route")
+        popup = page.get_by_test_id(popup_id)
+        if await popup.count() > 1:
+            return fail("ambiguous Assets popup")
+        if path_is("/"):
+            if await popup.count() == 1 and await popup.is_visible():
+                return fail("popup/route mismatch")
+            opener = page.get_by_test_id(opener_id)
+            if await opener.count() != 1 or not await opener.is_visible():
+                return fail("asset dropdown missing or ambiguous")
+            await opener.click(timeout=5000)
+        await popup.wait_for(state="visible", timeout=5000)
+        if not path_is("/assets-list") or await popup.count() != 1:
+            return fail("Assets drawer route or uniqueness not verified")
+        row = popup.get_by_test_id(row_id).filter(has_text=row_pattern)
+        if await row.count() != 1 or not await row.is_visible():
+            return fail("unique active spot EUR/USD row not found")
+        if not row_pattern.fullmatch(await row.inner_text(timeout=3000)):
+            return fail("spot row text changed")
+        confirm = page.get_by_test_id(confirm_id)
+        if await confirm.count() != 1 or not await confirm.is_visible():
+            return fail("confirmation control missing or ambiguous")
+        if (await confirm.inner_text(timeout=3000)).strip() != "Select Asset":
+            return fail("unexpected confirmation label")
+        await row.click(timeout=5000)
+        if (not path_is("/assets-list") or await popup.count() != 1
+                or not await popup.is_visible()):
+            return fail("Assets drawer not verified after row selection")
+        if await confirm.count() != 1 or not await confirm.is_visible():
+            return fail("confirmation unavailable after row selection")
+        if (await confirm.inner_text(timeout=3000)).strip() != "Select Asset":
+            return fail("confirmation label changed")
+        await confirm.click(timeout=5000)
+        await popup.wait_for(state="hidden", timeout=5000)
+        if not path_is("/"):
+            return fail("drawer close route not verified")
+        opener = page.get_by_test_id(opener_id)
+        if await opener.count() != 1 or not await opener.is_visible():
+            return fail("selected asset control unavailable")
+        if not spot.fullmatch(await opener.inner_text(timeout=3000)):
+            return fail("active asset label is not exact spot EUR/USD")
+        logger.info("Selected spot EUR/USD from Assets drawer; UI label verified, feed verification separate.")
+        return True
     except Exception as exc:
-        logger.debug("Asset drawer selection attempt failed: %s", exc)
-    return False
+        # Do not log raw DOM, URLs, or Playwright exception details.
+        return fail(type(exc).__name__)
 
 
 class PlaywrightScraperFeed:
@@ -432,7 +449,24 @@ class PlaywrightScraperFeed:
             asyncio.create_task(self._health_monitor(), name="health"),
         ]
 
+    async def _cancel_platform_entry(self) -> None:
+        task = getattr(self, "_platform_entry_task", None)
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+        self._platform_entry_task = None
+
+    async def _run_platform_entry(self) -> None:
+        try:
+            await asyncio.wait_for(self._auto_enter_platform(), timeout=90)
+        except asyncio.TimeoutError:
+            logger.warning("Platform entry timed out; waiting for browser grace period.")
+
     async def _launch_browser(self) -> None:
+        await self._cancel_platform_entry()
         if self.context:
             try:
                 await self.context.close()
@@ -448,6 +482,8 @@ class PlaywrightScraperFeed:
             kwargs["executable_path"] = BROWSER_PATH
         elif BROWSER_CHANNEL:
             kwargs["channel"] = BROWSER_CHANNEL
+        self._browser_session_started_at = datetime.now(timezone.utc)
+        self._last_frame_at = None
         self.context = await self.playwright.chromium.launch_persistent_context(USER_DATA_DIR, **kwargs)
         self.page = self.context.pages[0] if self.context.pages else await self.context.new_page()
         if PRICE_SOURCE == "ws":
@@ -455,7 +491,8 @@ class PlaywrightScraperFeed:
             self.context.on("page", lambda pg: pg.on("websocket", self._on_ws))
         logger.info("Browser ready. Log in manually if needed, then open the EUR/USD chart.")
         await self.page.goto("https://expertoption.com", timeout=90_000)
-        asyncio.create_task(self._auto_enter_platform())
+        self._browser_entry_deadline = time.monotonic() + BROWSER_ENTRY_GRACE_SECONDS
+        self._platform_entry_task = asyncio.create_task(self._run_platform_entry())
 
     async def _notify_owner_login(self, reason: str) -> None:
         now = time.monotonic()
@@ -483,7 +520,10 @@ class PlaywrightScraperFeed:
     async def _auto_enter_platform(self) -> None:
         for _ in range(15):
             await asyncio.sleep(2)
-            if self._ever_had_price or self.page is None or self.page.is_closed():
+            if self.page is None or self.page.is_closed():
+                break
+            if (self.last_update_at is not None and
+                    self.last_update_at >= self._browser_session_started_at):
                 break
             try:
                 trade_btn = self.page.locator("a:has-text('Trade Now'), button:has-text('Trade Now')").first
@@ -619,6 +659,11 @@ class PlaywrightScraperFeed:
             await asyncio.sleep(BROWSER_HEALTH_CHECK_INTERVAL)
             now = datetime.now(timezone.utc)
 
+            entry = getattr(self, "_platform_entry_task", None)
+            if ((entry is not None and not entry.done()) or
+                    time.monotonic() < getattr(self, "_browser_entry_deadline", 0)):
+                continue
+
             if not self._ever_had_price:
                 # Still waiting for the user to log in – never restart here.
                 if (now - self._waiting_logged_at).total_seconds() >= 60:
@@ -642,6 +687,13 @@ class PlaywrightScraperFeed:
 
             age = (now - self.last_update_at).total_seconds() if self.last_update_at else 1e9
             if age <= PRICE_STALE_SECONDS:
+                self._recovery_limit_logged = False
+                continue
+
+            if self._restart_count >= MAX_BROWSER_RESTARTS:
+                if not getattr(self, "_recovery_limit_logged", False):
+                    logger.error("Browser recovery budget exhausted; automatic navigation paused. Manual intervention required.")
+                    self._recovery_limit_logged = True
                 continue
 
             if _market_closed(now):
@@ -665,10 +717,6 @@ class PlaywrightScraperFeed:
             logger.warning("Price stale for %.0fs (last site data %.0fs ago).", age, min(frame_age, 9999))
             try:
                 if self.page is None or self.page.is_closed() or self._reload_count >= MAX_RELOADS_BEFORE_RELAUNCH:
-                    if self._restart_count >= MAX_BROWSER_RESTARTS:
-                        logger.error("Max browser restarts reached. Stopping scraper.")
-                        self.is_running = False
-                        break
                     self._restart_count += 1
                     self._reload_count = 0
                     logger.warning("Relaunching browser (restart #%s)", self._restart_count)
@@ -726,6 +774,7 @@ class PlaywrightScraperFeed:
         self.is_running = False
         for t in self._tasks:
             t.cancel()
+        await self._cancel_platform_entry()
         try:
             if self.context:
                 await self.context.close()
