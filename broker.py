@@ -22,6 +22,7 @@ from collections import deque
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Optional
+from pathlib import Path
 from training_data import chronological_samples
 from ensemble_models import MIN_SAMPLES_TO_TRAIN
 
@@ -30,6 +31,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI
 from playwright.async_api import async_playwright, BrowserContext, Page, Playwright
 from supabase import create_client, Client
+from telegram_notifications import NotificationStore, notification_worker
 
 if TYPE_CHECKING:
     from ensemble_models import DualModelEnsemble
@@ -1082,6 +1084,9 @@ class EOLivePredictorBot:
         self.last_model_save = datetime.now(timezone.utc)
 
         self.db_client: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
+        notification_dir = os.getenv("EO_NOTIFICATION_STATE_DIR", str(Path.home() / ".local/state/eo-broker-notifications"))
+        self.notifications = NotificationStore(notification_dir)
+        self._notification_stop = asyncio.Event()
         logger.info("Connected to Supabase.")
 
     def load_samples_for_ensemble(self, pages: int = 3) -> list[dict]:
@@ -1248,6 +1253,11 @@ class EOLivePredictorBot:
         await db(self.check_database)
         await db(self.restore_model_state)
         await db(self.restore_learning_history)
+        try:
+            users = await db(lambda: self.db_client.table("bot_users").select("chat_id,username").execute())
+            for user in users.data or []: self.notifications.import_subscriber(user["chat_id"], user.get("username"))
+        except Exception as exc:
+            logger.warning("Could not refresh Telegram subscribers: %s", _safe_err(exc))
         await self.maybe_retrain_ensemble()
         await self.feed.start()
 
@@ -1258,6 +1268,8 @@ class EOLivePredictorBot:
             asyncio.create_task(self.learning_loop(), name="learning"),
             asyncio.create_task(self.resolve_trades(), name="resolve"),
             asyncio.create_task(self.periodic_maintenance(), name="maintenance"),
+            asyncio.create_task(self.notification_sync_loop(), name="notification-sync"),
+            asyncio.create_task(self.notification_delivery_loop(), name="notification-delivery"),
         ]
         try:
             await asyncio.gather(*tasks)
@@ -1265,8 +1277,11 @@ class EOLivePredictorBot:
             logger.info("Bot tasks cancelled.")
         finally:
             _flush_tick_archive()
+            self._notification_stop.set()
             for t in tasks:
                 t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            self.notifications.close()
 
     def restore_model_state(self) -> None:
         try:
@@ -1428,6 +1443,7 @@ class EOLivePredictorBot:
                         if command == "/start":
                             self.subscribers.add(chat_id)
                             name = message["chat"].get("first_name", "Trader")
+                            self.notifications.opt_in(chat_id, name)
                             try:
                                 await db(lambda: self.db_client.table("bot_users").upsert(
                                     {"chat_id": chat_id, "username": name}, on_conflict="chat_id").execute())
@@ -1437,6 +1453,7 @@ class EOLivePredictorBot:
                                 logger.error("Error registering subscriber: %s", _safe_err(exc))
                         elif command in ("/stop", "/end"):
                             self.subscribers.discard(chat_id)
+                            self.notifications.opt_out(chat_id)
                             try:
                                 await db(lambda: self.db_client.table("bot_users").delete().eq("chat_id", chat_id).execute())
                             except Exception as exc:
@@ -1455,6 +1472,26 @@ class EOLivePredictorBot:
                 logger.warning("Telegram listener error: %s", _safe_err(exc))
                 await asyncio.sleep(5)
             await asyncio.sleep(2)
+
+    async def notification_sync_loop(self) -> None:
+        """Consume existing shadow journals away from execution and market loops."""
+        adaptive = os.getenv("EO_ADAPTIVE_SESSION_DB", "")
+        evidence = os.getenv("EO_INTEGRATED_EVIDENCE_DB", "")
+        while self.is_running:
+            if adaptive:
+                self.notifications.consume_adaptive(adaptive)
+            else:
+                self.notifications.set_source('adaptive','unavailable','EO_ADAPTIVE_SESSION_DB is not configured')
+            if evidence:
+                self.notifications.reconcile_evidence(evidence)
+            else:
+                self.notifications.set_source('evidence','unavailable','EO_INTEGRATED_EVIDENCE_DB is not configured')
+            await asyncio.sleep(2)
+
+    async def notification_delivery_loop(self) -> None:
+        """Adaptive notifications stay shadow-only during this validation pass."""
+        await notification_worker(self.notifications, TELEGRAM_BOT_TOKEN, enabled=False,
+                                  stop_event=self._notification_stop)
 
     async def log_trade(self, direction: str, price: float, score: float,
                         asset_pair: str = "EO Broker Live Chart") -> bool:
@@ -1591,9 +1628,11 @@ class EOLivePredictorBot:
                         self.last_test_time = datetime.now()
                         direction = "BUY" if score > 0 else "SELL"
                         if await self.log_trade(direction, price, score, asset_pair="EO Broker TEST"):
-                            await broadcast_telegram(
-                                format_signal(direction, price, score, TRADE_EXPIRATION_SECONDS, test=True),
-                                self.db_client, self.subscribers)
+                            opted_in = set(self.notifications.opted_in())
+                            if opted_in:
+                                await broadcast_telegram(
+                                    format_signal(direction, price, score, TRADE_EXPIRATION_SECONDS, test=True),
+                                    self.db_client, opted_in, broadcast_all=False)
 
                     if decision != 0 and confidence != "Low" and since_last >= eff_cd:
                         direction = "BUY" if decision == 1 else "SELL"
@@ -1603,7 +1642,9 @@ class EOLivePredictorBot:
                             continue
                         msg = format_signal(direction, price, score, expiration,
                                             confidence=confidence, gate=gate_text)
-                        await broadcast_telegram(msg, self.db_client, self.subscribers)
+                        opted_in = set(self.notifications.opted_in())
+                        if opted_in:
+                            await broadcast_telegram(msg, self.db_client, opted_in, broadcast_all=False)
             except Exception as exc:
                 logger.error("Execution loop error: %s", exc)
             await asyncio.sleep(1)
