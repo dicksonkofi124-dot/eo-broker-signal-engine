@@ -8,6 +8,7 @@ from dashboard_auth import Auth
 import sqlite3
 from dashboard_journal import recent
 from dashboard_health import snapshot
+from dashboard_notifications import snapshot as notification_snapshot
 from pathlib import Path
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, PlainTextResponse, JSONResponse
@@ -29,6 +30,7 @@ HOSTS, ORIGINS, SOCKETS=access_policy(os.environ.get("EO_DASHBOARD_HTTPS_HOST","
 app=FastAPI(docs_url=None,redoc_url=None,openapi_url=None)
 app.add_middleware(TrustedHostMiddleware,allowed_hosts=HOSTS)
 ROOT=Path(os.environ.get("EO_RESEARCH_ROOT","/home/ubuntu/eo-v3-research"))
+NOTIFICATION_DB=Path(os.environ.get("EO_NOTIFICATION_STATE_DIR",str(Path.home()/".local/state/eo-broker-notifications")))/"notifications.sqlite3"
 STATIC=Path(__file__).resolve().parent/"web_dashboard"
 
 AUTH_MODE=os.environ.get("EO_DASHBOARD_AUTH","")
@@ -102,6 +104,7 @@ async def stream(ws: WebSocket):
     await ws.accept()
     last=None
     previous_rows=None
+    previous_notifications=None
     try:
         while True:
             if not authorized(ws):
@@ -124,9 +127,17 @@ async def stream(ws: WebSocket):
                 if rows!=previous_rows:
                     await asyncio.wait_for(ws.send_json({"type":"journal","data":rows}),5)
                     previous_rows=rows
-            except (OSError,sqlite3.Error,ValueError):
+            except (OSError,sqlite3.Error,ValueError,RuntimeError):
                 previous_rows=None
                 await asyncio.wait_for(ws.send_json({"type":"journal_unavailable"}),5)
+            try:
+                notifications=await asyncio.to_thread(notification_snapshot,NOTIFICATION_DB)
+                if notifications!=previous_notifications:
+                    await asyncio.wait_for(ws.send_json({"type":"notifications","data":notifications}),5)
+                    previous_notifications=notifications
+            except (OSError,sqlite3.Error,ValueError,RuntimeError):
+                previous_notifications=None
+                await asyncio.wait_for(ws.send_json({"type":"notifications_unavailable"}),5)
             try:
                 health=await asyncio.to_thread(snapshot)
                 await asyncio.wait_for(ws.send_json({"type":"health","data":health}),5)
